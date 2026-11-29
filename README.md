@@ -390,16 +390,30 @@ A reverse transition from format 11 to the format-4/version-2-pins protocol
 is excluded and fails closed. Format 11 has no SDK-bound CLI mode; pure
 builds may select an explicit immutable SDK.
 
-The unreleased format-12 and format-13 implementations cover the separately
+Formats 12 and 13, introduced in v0.1.14, cover the separately
 observed workspace-state version-7 `kind`/`location` envelope. Both require
 empty artifact and prebuilt arrays; neither changes older formats or selects
 a protocol from the compiler's release number.
 Fresh native registry graphs with empty artifact/prebuilt inventories are
-strictly classified and remain with the existing registry-capable profile; registry records are not admitted into
-formats 12/13. That retained profile preserves native origin fields under
+strictly classified and remain with the existing registry-capable profile.
+That retained profile preserves native origin fields under
 its existing semantics, separate from format-12 manifest attestation.
-Dependency source inventories currently reject symlinks and special files,
-including internal source symlinks used by some package plugins.
+
+The unreleased confined-link extension adds support for relative source links
+in format-12 and format-13 remote Git capture and owned installation. Targets
+must stay inside the same checkout. Validation
+rejects escaping, dangling and cyclic paths, Git metadata, hardlink aliases
+and special files. Owned copies retain the literal link targets, and install
+recovery checks those bytes before deleting any recorded files. Other source
+kinds and earlier profiles use their existing source layout rules. Pure Nix
+builds consume the hash-pinned fetched source. The checkout checks run during
+capture and owned installation.
+
+Linux checks with Swift ArgumentParser 1.8.2 captured both lock formats using
+Swift 6.4.2. Swift 6.3.3 reused those locks to install, build and uninstall
+with the installed CLI. Original Swift 6.4.2 also built release consumers in
+Nix with a declared glibc header sysroot for plugin and target compilation.
+These are separate capture, installed lifecycle and pure build checks.
 
 Format 12 pairs this state with native version-3 resolved pins. It admits
 remote Git tags, branches and revisions, plus confined in-tree local packages.
@@ -417,7 +431,7 @@ authorize capturing a caller's mutable edited source.
 A native command may remove logical pins while all dependencies are projected;
 unexpected present pin bytes are held for review rather than adopted.
 
-The private immutable-store Git extension also models the native
+The immutable-store Git extension also models the native
 `localSourceControl` kind explicitly. It is limited to canonical recursive
 SHA256 content-addressed inputs in `/nix/store`, with one bare repository
 beneath each input and no input references. The lock records the input's
@@ -440,9 +454,8 @@ commit IDs; the input and checkout NAR hashes use SHA256.
 Bounded Linux checks with the original Swift 6.4.2 SDK cover installed
 capture and owned projection, pure release builds, a static module import
 consumer, and source-tree closure export/import. These checks do not establish
-Darwin support, arbitrary Git inputs or an SDK release interval. This work
-remains unreleased; the compatibility catalog must follow published code and
-its verified coverage.
+Darwin support, arbitrary Git inputs or an SDK release interval. The
+compatibility catalog records the verified coverage of published releases.
 
 Both new formats have distinct ownership markers and typed recovery records.
 Fresh capture after a toolchain change requires the prior owned installation

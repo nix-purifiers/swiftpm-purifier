@@ -2,6 +2,7 @@
 """Format-8 native checkout cache preflight; no Git or Swift execution."""
 
 from pathlib import Path
+from collections import defaultdict, deque
 import configparser
 import json
 import os
@@ -9,6 +10,8 @@ import re
 import stat
 
 import legacy_state as legacy
+
+MAX_SOURCE_LINK_BYTES = 4 * 1024 * 1024
 
 
 class Reject(ValueError):
@@ -80,14 +83,88 @@ def regular_bytes(root, relative, limit=1024 * 1024):
         os.close(descriptor)
 
 
-def source_tree(root):
+def validate_source_links(entries, links):
+    """Resolve links in traversal order against a closed checkout inventory."""
+    link_bytes = 0
+    for target in links.values():
+        size = len(os.fsencode(target))
+        require(
+            0 < size <= 4096 and not target.startswith("/") and "\0" not in target,
+            "dependency source link target",
+        )
+        link_bytes += size
+        require(
+            link_bytes <= MAX_SOURCE_LINK_BYTES, "dependency source link byte bound"
+        )
+    remaining_steps = 1_000_000
+    directory_links = []
+    for link, target in links.items():
+        parent = link[:-1]
+        pending = deque(target.split("/"))
+        hops = 1
+        while pending:
+            remaining_steps -= 1
+            require(remaining_steps >= 0, "dependency source link work bound")
+            require(
+                not parent or entries[parent] == "directory",
+                "dependency source link traverses a regular file",
+            )
+            component = pending.popleft()
+            if component in ("", "."):
+                continue
+            if component == "..":
+                require(parent, "dependency source link escapes checkout")
+                parent = parent[:-1]
+                continue
+            require(component != ".git", "dependency source link enters Git metadata")
+            child = (*parent, component)
+            require(child in entries, "dangling dependency source link")
+            if child in links:
+                hops += 1
+                require(hops <= 40, "dependency source link hop bound")
+                pending.extendleft(reversed(links[child].split("/")))
+            else:
+                parent = child
+        if not parent or entries[parent] == "directory":
+            directory_links.append((link[:-1], parent))
+    if directory_links:
+        # A link may resolve normally but create a recursive directory walk,
+        # for example A/link -> B and B/link -> A. Directory containment and
+        # resolved directory links together must form an acyclic graph.
+        children = defaultdict(list)
+        for path, kind in entries.items():
+            if kind == "directory":
+                children[path[:-1]].append(path)
+        for source, destination in directory_links:
+            children[source].append(destination)
+        visiting = {()}
+        visited = set()
+        stack = [((), iter(children[()]))]
+        while stack:
+            path, edges = stack[-1]
+            child = next(edges, None)
+            if child is None:
+                stack.pop()
+                visiting.remove(path)
+                visited.add(path)
+            else:
+                require(child not in visiting, "dependency source directory cycle")
+                if child not in visited:
+                    visiting.add(child)
+                    stack.append((child, iter(children[child])))
+
+
+def source_tree(root, *, allow_confined_links=False):
     """Validate checkout sources without following links or reading special files."""
     root = Path(root)
     directory(root)
     regular_bytes(root, "Package.swift")
-    entries = []
+    entries = {}
+    links = {}
+    link_bytes = 0
 
     def visit(parent, depth):
+        nonlocal link_bytes
         require(depth <= 256, "dependency source depth")
         for path in parent.iterdir():
             if parent == root and path.name == ".git":
@@ -104,25 +181,36 @@ def source_tree(root):
             require(path.name != ".git", "nested dependency Git metadata")
             facts = path.lstat()
             is_directory = stat.S_ISDIR(facts.st_mode)
+            is_link = stat.S_ISLNK(facts.st_mode)
             require(
-                is_directory or stat.S_ISREG(facts.st_mode),
+                is_directory
+                or stat.S_ISREG(facts.st_mode)
+                or (is_link and allow_confined_links),
                 "dependency source link or special file",
             )
             require(
                 is_directory or facts.st_nlink == 1, "dependency source hardlink alias"
             )
-            entries.append(
-                (
-                    str(path.relative_to(root)),
-                    "directory" if is_directory else "regular",
+            relative = path.relative_to(root).parts
+            if is_link:
+                target = os.readlink(path)
+                link_bytes += len(os.fsencode(target))
+                require(
+                    link_bytes <= MAX_SOURCE_LINK_BYTES,
+                    "dependency source link byte bound",
                 )
-            )
+                links[relative] = target
+                kind = "symlink"
+            else:
+                kind = "directory" if is_directory else "regular"
+            entries[relative] = kind
             require(len(entries) <= 100000, "dependency source entry bound")
             if is_directory:
                 visit(path, depth + 1)
 
     visit(root, 0)
-    return sorted(entries)
+    validate_source_links(entries, links)
+    return sorted(("/".join(parts), kind) for parts, kind in entries.items())
 
 
 def validate_environment(environment=None):

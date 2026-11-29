@@ -91,7 +91,12 @@ def native_graph(root, environment=None, *, native_protocol=protocols.DEPENDENCI
         paths.add(subpath)
         for relative in (".build/checkouts", ".build/checkouts/" + subpath):
             cache.directory(root / relative)
-        cache.source_tree(root / ".build/checkouts" / subpath)
+        cache.source_tree(
+            root / ".build/checkouts" / subpath,
+            allow_confined_links=protocols.allows_confined_source_links(
+                native_protocol, record["packageRef"]["kind"]
+            ),
+        )
     return records, pin_raw
 
 
@@ -244,12 +249,15 @@ def immutable_sources(
         cache.require(
             not os.path.lexists(inspected), "native-v3 inventory work already exists"
         )
-        writable_source(source, inspected)
+        allow_confined_links = protocols.allows_confined_source_links(
+            native_protocol, record["packageRef"]["kind"]
+        )
+        writable_source(source, inspected, allow_confined_links=allow_confined_links)
         cache.require(
             not os.path.lexists(source / ".git"), "native-v3 fetched VCS metadata"
         )
         checkout = root / ".build/checkouts" / record["subpath"]
-        cache.source_tree(checkout)
+        cache.source_tree(checkout, allow_confined_links=allow_confined_links)
         actual = temporary / (label + "-actual")
         cache.require(
             not os.path.lexists(actual), "native-v3 source work already exists"

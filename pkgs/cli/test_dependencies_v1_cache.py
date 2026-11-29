@@ -12,6 +12,71 @@ import dependencies_v1_cache as cache
 import dependencies_v1_snapshot as snapshot
 
 
+class ConfinedSourceLinks(unittest.TestCase):
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.root = Path(temp.name)
+        (self.root / "Package.swift").touch()
+        (self.root / "Plugins/GenerateCommon").mkdir(parents=True)
+        (self.root / "Plugins/GenerateCommon/Shared.swift").touch()
+        (self.root / "Plugins/GenerateManual").mkdir()
+        (self.root / "Plugins/GenerateManual/GenerateCommon").symlink_to(
+            "../GenerateCommon"
+        )
+
+    def test_expands_links_before_parent_components(self):
+        link = self.root / "Source"
+        link.symlink_to(
+            "Plugins/GenerateManual/GenerateCommon/../GenerateCommon/Shared.swift"
+        )
+        self.assertTrue(link.is_file())
+        self.assertIn(
+            ("Source", "symlink"),
+            cache.source_tree(self.root, allow_confined_links=True),
+        )
+        with self.assertRaisesRegex(cache.Reject, "link or special"):
+            cache.source_tree(self.root)
+
+    def test_rejects_invalid_targets(self):
+        for target, message in (
+            ("/Package.swift", "link target"),
+            ("missing", "dangling"),
+            ("Source", "hop bound"),
+            ("../" + self.root.name + "/Package.swift", "escapes checkout"),
+            (
+                "Plugins/GenerateManual/GenerateCommon/../../../Package.swift",
+                "escapes checkout",
+            ),
+            ("Plugins/../.git/config", "Git metadata"),
+            ("Package.swift/.", "traverses a regular"),
+        ):
+            with self.subTest(target=target):
+                link = self.root / "Source"
+                link.symlink_to(target)
+                try:
+                    with self.assertRaisesRegex(cache.Reject, message):
+                        cache.source_tree(self.root, allow_confined_links=True)
+                finally:
+                    link.unlink()
+
+    def test_rejects_aliases_and_special_files_with_links_enabled(self):
+        alias = self.root / "Alias"
+        os.link(self.root / "Plugins/GenerateCommon/Shared.swift", alias)
+        with self.assertRaisesRegex(cache.Reject, "hardlink alias"):
+            cache.source_tree(self.root, allow_confined_links=True)
+        alias.unlink()
+        os.mkfifo(alias)
+        with self.assertRaisesRegex(cache.Reject, "link or special"):
+            cache.source_tree(self.root, allow_confined_links=True)
+
+    def test_rejects_resolvable_directory_cycle(self):
+        (self.root / "Plugins/GenerateCommon/Back").symlink_to("../GenerateManual")
+        self.assertTrue((self.root / "Plugins/GenerateCommon/Back").is_dir())
+        with self.assertRaisesRegex(cache.Reject, "directory cycle"):
+            cache.source_tree(self.root, allow_confined_links=True)
+
+
 class Cache(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()

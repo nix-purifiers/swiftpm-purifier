@@ -70,3 +70,18 @@ def installation_name(protocol, identity, pin):
 def is_location(protocol):
     protocol = checked(protocol)
     return protocol in (WORKSPACE_V5_LOCATION, WORKSPACE_V7_PINS3, WORKSPACE_V7_PINS2)
+
+
+def allows_confined_source_links(protocol, source_kind):
+    return (
+        checked(protocol) in (WORKSPACE_V7_PINS3, WORKSPACE_V7_PINS2)
+        and source_kind == "remoteSourceControl"
+    )
+
+
+def pin_allows_confined_source_links(protocol, pin):
+    # Validated remote pins omit sourceKind. The explicit kind denotes the
+    # immutable local Git model, which keeps its existing source restrictions.
+    return allows_confined_source_links(
+        protocol, pin.get("sourceKind", "remoteSourceControl")
+    )

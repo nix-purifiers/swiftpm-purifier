@@ -16,7 +16,6 @@ import dependencies_v3_ownership as ownership
 import dependencies_v3_observation as observation
 from dependencies_v1_capture import NativeSession
 from dependencies_v1_lifecycle import recover_locked, registry
-from dependencies_v1_install_transaction import snapshot
 from dependencies_v1_projection import writable_source
 from dependencies_v1_transaction import Transaction
 from dependencies_v3_install_transaction import Installation
@@ -113,7 +112,13 @@ def runtime(
         path = (
             probe / "Packages" / protocols.installation_name(native_protocol, key, pin)
         )
-        writable_source(sources[key], path)
+        writable_source(
+            sources[key],
+            path,
+            allow_confined_links=protocols.pin_allows_confined_source_links(
+                native_protocol, pin
+            ),
+        )
         cache.require(
             hash_tree(path) == pin["hash"], "runtime copied source NAR mismatch"
         )
@@ -173,7 +178,12 @@ def runtime(
         path = (
             probe / "Packages" / protocols.installation_name(native_protocol, key, pin)
         )
-        cache.source_tree(path)
+        cache.source_tree(
+            path,
+            allow_confined_links=protocols.pin_allows_confined_source_links(
+                native_protocol, pin
+            ),
+        )
         cache.require(
             hash_tree(path) == pin["hash"], "runtime modified projected source"
         )
@@ -274,9 +284,16 @@ def install(
                     else root / ".build"
                 ),
             ]
-            committer(
+            transaction = committer(
                 guard, [old, new], hash_tree, native_protocol=native_protocol
-            ).publish([packages, target], [snapshot(path) for path in paths])
+            )
+            transaction.publish(
+                [packages, target],
+                [
+                    transaction.snapshot_role(path, index)
+                    for index, path in enumerate(paths)
+                ],
+            )
             ownership.existing(root, hash_tree)
             evidence.receipt.update(installation="committed")
             evidence.save()
@@ -326,9 +343,16 @@ def uninstall(
                 root / "Packages",
                 root / ".build" / native_protocol.state_basename,
             ]
-            committer(
+            transaction = committer(
                 guard, [old, None], hash_tree, native_protocol=native_protocol
-            ).publish([None, target], [snapshot(path) for path in paths])
+            )
+            transaction.publish(
+                [None, target],
+                [
+                    transaction.snapshot_role(path, index)
+                    for index, path in enumerate(paths)
+                ],
+            )
 
 
 def run_native(

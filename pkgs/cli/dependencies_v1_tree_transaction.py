@@ -21,7 +21,7 @@ MAX_FILE = 64 * 1024 * 1024
 MAX_BYTES = 1024 * 1024 * 1024
 
 
-def inventory(root):
+def inventory(root, *, allow_symlinks=False):
     root = layout.canonical(root)
     cache.directory(root)
     result = {}
@@ -45,6 +45,16 @@ def inventory(root):
                     "owned tree filename",
                 )
                 visit(child, depth + 1)
+        elif stat.S_ISLNK(facts.st_mode) and allow_symlinks:
+            target = os.fsencode(os.readlink(path))
+            cache.require(
+                facts.st_nlink == 1 and 0 < len(target) <= 4096,
+                "owned tree symlink bounds",
+            )
+            total += len(target)
+            cache.require(total <= MAX_BYTES, "owned tree total byte bound")
+            result[relative] = {"kind": "symlink", "mode": mode, "target": target.hex()}
+            cache.require(len(result) <= MAX_ENTRIES, "owned tree entry bound")
         else:
             cache.require(
                 stat.S_ISREG(facts.st_mode) and facts.st_nlink == 1,
@@ -66,7 +76,7 @@ def inventory(root):
     return result
 
 
-def validate(record):
+def validate(record, *, allow_symlinks=False):
     cache.require(
         isinstance(record, dict) and 0 < len(record) <= MAX_ENTRIES,
         "owned tree inventory shape",
@@ -101,6 +111,18 @@ def validate(record):
         )
         if entry.get("kind") == "directory":
             cache.require(set(entry) == {"kind", "mode"}, "owned directory fields")
+        elif entry.get("kind") == "symlink" and allow_symlinks:
+            target = entry.get("target")
+            cache.require(
+                set(entry) == {"kind", "mode", "target"}
+                and isinstance(target, str)
+                and 0 < len(target) <= 8192
+                and len(target) % 2 == 0
+                and all(char in "0123456789abcdef" for char in target),
+                "owned symlink fields",
+            )
+            total += len(target) // 2
+            cache.require(total <= MAX_BYTES, "owned inventory total byte bound")
         else:
             cache.require(
                 entry.get("kind") == "regular"
@@ -124,12 +146,12 @@ def validate(record):
     return record
 
 
-def verify(root, record, partial=False):
-    validate(record)
+def verify(root, record, partial=False, *, allow_symlinks=False):
+    validate(record, allow_symlinks=allow_symlinks)
     if not os.path.lexists(root):
         cache.require(partial, "owned tree missing")
         return {}
-    current = inventory(root)
+    current = inventory(root, allow_symlinks=allow_symlinks)
     cache.require(
         all(
             name in record and entry == record[name] for name, entry in current.items()
@@ -140,11 +162,11 @@ def verify(root, record, partial=False):
     return current
 
 
-def cleanup(root, record, guard, callback=None):
+def cleanup(root, record, guard, callback=None, *, allow_symlinks=False):
     """Resume validated deletion; guard must check durable control ownership."""
     root = layout.canonical(root)
     guard()
-    current = verify(root, record, partial=True)
+    current = verify(root, record, partial=True, allow_symlinks=allow_symlinks)
     # Children precede parents; inventory is revalidated after every interruption.
     for name in sorted(
         current, key=lambda item: (len(Path(item).parts), item), reverse=True
@@ -152,7 +174,7 @@ def cleanup(root, record, guard, callback=None):
         if name == ".":
             continue
         guard()
-        verify(root, record, partial=True)
+        verify(root, record, partial=True, allow_symlinks=allow_symlinks)
         path = root / name
         if current[name]["kind"] == "directory":
             path.rmdir()
@@ -162,7 +184,7 @@ def cleanup(root, record, guard, callback=None):
         if callback is not None:
             callback("tree-remove-" + name)
     guard()
-    remaining = verify(root, record, partial=True)
+    remaining = verify(root, record, partial=True, allow_symlinks=allow_symlinks)
     if remaining:
         cache.require(set(remaining) == {"."}, "owned cleanup incomplete")
         root.rmdir()

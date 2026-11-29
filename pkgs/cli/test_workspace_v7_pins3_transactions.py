@@ -2,11 +2,12 @@
 """Finite source transaction controls; mock digests are not NAR evidence."""
 
 import copy
+import os
 from pathlib import Path
 import tempfile
 import unittest
 
-from dependencies_v1_transaction import Transaction, encoded, identity
+from dependencies_v1_transaction import ForeignControl, Transaction, encoded, identity
 from dependencies_v1_install_transaction import snapshot
 from dependencies_v1_lifecycle import recover_locked
 import workspace_v7_pins3 as codec
@@ -121,9 +122,9 @@ class Transactions(unittest.TestCase):
         self.assertFalse((self.root / "Packages").exists())
         self.assertIsNone(ownership.native_state(self.root))
 
-    def test_interrupted_install_shared_recovery_restores_absence(self):
+    def interrupt_link_install(self):
         marker, sources = self.staged()
-        roles = [self.root / "Packages", self.root / ".build"]
+        (sources[0] / "alpha/ManifestLink").symlink_to("./Package.swift")
 
         def stop(label):
             if label == "install-new-renamed-0":
@@ -132,9 +133,26 @@ class Transactions(unittest.TestCase):
         with self.owner([None, marker]).locked() as owner:
             with self.assertRaises(Interrupted):
                 owner.publish(sources, [None, None], stop)
+        link = self.root / "Packages/alpha/ManifestLink"
+        self.assertEqual(os.readlink(link), "./Package.swift")
+        return link
+
+    def test_interrupted_install_shared_recovery_restores_absence(self):
+        self.interrupt_link_install()
         with Transaction(self.root, self.registry).locked() as owner:
             self.assertEqual(recover_locked(owner), "restored-install")
-        self.assertFalse(any(p.exists() for p in roles))
+        self.assertFalse((self.root / "Packages").exists())
+        self.assertFalse((self.root / ".build").exists())
+
+    def test_retargeted_link_holds_recovery_without_deletion(self):
+        link = self.interrupt_link_install()
+        link.unlink()
+        link.symlink_to("Package.swift")
+        with Transaction(self.root, self.registry).locked() as owner:
+            with self.assertRaises(ForeignControl):
+                recover_locked(owner)
+        self.assertEqual(os.readlink(link), "Package.swift")
+        self.assertTrue((link.parent / "Package.swift").is_file())
 
 
 if __name__ == "__main__":

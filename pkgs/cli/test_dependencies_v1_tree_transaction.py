@@ -130,6 +130,35 @@ class OwnedTreeCleanup(unittest.TestCase):
                 trees.cleanup(root, record, refuse)
             self.assertEqual(trees.inventory(root), record)
 
+    def test_link_target_spelling_is_preserved_and_checked_on_cleanup(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            root = self.fixture(Path(temporary))
+            link = root / "link"
+            link.symlink_to("two")
+            with self.assertRaises(cache.Reject):
+                trees.inventory(root)
+            record = trees.inventory(root, allow_symlinks=True)
+
+            def interrupt(label):
+                if label == "tree-remove-two":
+                    raise Interrupted(label)
+
+            with self.assertRaises(Interrupted):
+                trees.cleanup(
+                    root, record, lambda: None, interrupt, allow_symlinks=True
+                )
+            self.assertTrue(link.is_symlink())
+            self.assertFalse(link.exists())
+            link.unlink()
+            link.symlink_to("./two")
+            with self.assertRaisesRegex(cache.Reject, "owned tree changed"):
+                trees.cleanup(root, record, lambda: None, allow_symlinks=True)
+            self.assertEqual(os.readlink(link), "./two")
+            link.unlink()
+            link.symlink_to("two")
+            trees.cleanup(root, record, lambda: None, allow_symlinks=True)
+            self.assertFalse(root.exists())
+
     def test_unconfined_record_cannot_authorize_cleanup(self):
         with tempfile.TemporaryDirectory() as temporary:
             root = self.fixture(Path(temporary))
