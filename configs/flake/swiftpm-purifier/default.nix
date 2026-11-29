@@ -30,11 +30,31 @@
   # `nix develop github:nix-purifiers/swiftpm-purifier` gives a shell whose
   # `swift` runs against the package's locked dependencies.
   perSystem =
-    { pkgs, ... }:
+    { pkgs, system, ... }:
+    let
+      profile = import ../../../pkgs/swift-sdk/linux-header-profile { inherit pkgs; };
+    in
     {
-      packages.default = pkgs.swiftpm-purifier.cli;
-      devShells.default = pkgs.mkShell {
-        packages = [ pkgs.swiftpm-purifier.toolchain ];
+      packages = {
+        default = pkgs.swiftpm-purifier.cli;
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        swift-6_4_3-linux-header-profile = profile;
+      };
+      devShells = {
+        default = pkgs.mkShell {
+          packages = [ pkgs.swiftpm-purifier.toolchain ];
+        };
+      }
+      // lib.optionalAttrs (system == "x86_64-linux") {
+        swift-6_4_3-linux-header-profile = pkgs.mkShell {
+          packages = [ pkgs.swiftpm-purifier.cli ];
+          shellHook = ''
+            export PATH="${profile}/bin:${profile.sdk}/bin:$PATH"
+            export SWIFTPM_PURIFIER_BUILD_PROBE_DISPATCHER=${lib.escapeShellArg "${profile}/bin/swift"}
+            export SWIFTPM_PURIFIER_BUILD_PROBE_SWIFT=${lib.escapeShellArg "${profile.sdk}/bin/swift"}
+          '';
+        };
       };
     };
 

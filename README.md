@@ -196,6 +196,23 @@ to a host binary or SDK version.
 Native manifest and dependency requirements are checked by the selected
 SwiftPM and compiler.
 
+On x86_64 Linux, select the Swift 6.4.3 Linux header profile explicitly
+when you need its declared glibc headers. From this flake's checkout, run
+`nix develop .#swift-6_4_3-linux-header-profile` and use
+`swiftpm-purifier prefetch` or `swiftpm-purifier swift build --jobs 1`.
+The shell puts the profile's `swift` ahead of the genuine SDK binaries.
+The purifier continues to use its local runtime selection and existing
+portable lock format. The shell also declares the dispatcher and underlying
+SDK executable for build-option discovery. The purifier uses the underlying
+SDK only for those probes, while builds still use the dispatcher. These
+paths are local runtime configuration.
+
+The profile adds header options for `swift build` with optional jobs,
+debug/release configuration, and verbosity options. It rejects other build
+options and conflicting inherited compiler or header settings. Version,
+manifest, and resolve commands pass through. Other Swift subcommands and
+global options before `build` pass through without profile settings.
+
 An explicit packaged toolchain remains available. Select a project's
 compiler and SwiftPM together through `swiftPackages`, using
 `toolchain.override { inherit swiftPackages; }` and
