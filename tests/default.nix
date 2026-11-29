@@ -300,3 +300,6 @@ in
 // lib.optionalAttrs (!pkgs'.stdenv.hostPlatform.isDarwin) {
   fixture-hello-tests = hello.tests;
 }
+// lib.optionalAttrs (pkgs'.stdenv.hostPlatform.system == "x86_64-linux") {
+  swift-linux-header-profile = import ./swift-linux-header-profile.nix { inherit pkgs; };
+}

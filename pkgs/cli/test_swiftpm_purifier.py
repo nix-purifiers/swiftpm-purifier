@@ -17,6 +17,107 @@ import legacy_manifest as lm
 import legacy_state as ls
 
 
+class HostBuildProbeRouting(unittest.TestCase):
+    dispatcher_key = "SWIFTPM_PURIFIER_BUILD_PROBE_DISPATCHER"
+    parser_key = "SWIFTPM_PURIFIER_BUILD_PROBE_SWIFT"
+
+    def setUp(self):
+        self.root = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()
+        self.dispatcher = self.executable("profile/bin/swift")
+        self.parser_target = self.executable("sdk/usr/bin/swift")
+        (self.root / "sdk/bin").symlink_to("usr/bin", target_is_directory=True)
+        self.parser = self.root / "sdk/bin/swift"
+        self.environment = {
+            self.dispatcher_key: str(self.dispatcher),
+            self.parser_key: str(self.parser),
+        }
+        self.runtime = {
+            "commands": dict.fromkeys(
+                ("swift", "swiftc", "build", "test", "run"), str(self.dispatcher)
+            ),
+            "overrides": {},
+        }
+
+    def executable(self, name):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("synthetic executable")
+        path.chmod(0o700)
+        return path
+
+    def test_only_build_capabilities_use_lexical_parser_path(self):
+        options = mock.Mock(return_value=[])
+        version = mock.Mock(returncode=0, stdout=b"Swift fixture")
+        with mock.patch.object(
+            sp.host_runtime.bounded_native, "run_recorded", return_value=version
+        ) as run:
+            ordinary = sp.host_runtime.observe(
+                self.runtime, {}, self.root / "ordinary", options
+            )
+            selected = sp.host_runtime.observe(
+                self.runtime, self.environment, self.root / "selected", options
+            )
+        dispatcher = str(self.dispatcher)
+        self.assertEqual(
+            [call.args[0] for call in run.call_args_list],
+            [[dispatcher, "--version"], [dispatcher, "package", "--version"]] * 2,
+        )
+        self.assertIs(run.call_args.kwargs["env"], self.environment)
+        expected = [
+            mock.call((dispatcher, "package"), "resolve"),
+            mock.call((dispatcher, "build"), None),
+            mock.call((dispatcher, "test"), None),
+            mock.call((dispatcher, "run"), None),
+        ]
+        profiled = expected.copy()
+        profiled[1] = mock.call((str(self.parser), "build"), None)
+        self.assertEqual(options.call_args_list, expected + profiled)
+        self.assertNotIn("buildOptionParser", ordinary)
+        self.assertEqual(
+            selected.pop("buildOptionParser"),
+            {"path": str(self.parser), "resolved": str(self.parser_target)},
+        )
+        self.assertEqual(selected, ordinary)
+
+    def test_invalid_pairs_fail_before_native_observation(self):
+        hardlink = self.root / "hardlink"
+        hardlink.hardlink_to(self.dispatcher)
+        symlink = self.root / "symlink"
+        symlink.symlink_to(self.dispatcher)
+        nonexecutable = self.root / "nonexecutable"
+        nonexecutable.touch()
+        invalid = (
+            {self.dispatcher_key: str(self.dispatcher)},
+            {self.parser_key: str(self.parser)},
+            dict(self.environment, **{self.dispatcher_key: str(self.parser)}),
+            *(
+                dict(self.environment, **{self.parser_key: value})
+                for value in (
+                    "",
+                    "swift",
+                    str(self.root / "absent"),
+                    str(nonexecutable),
+                    str(self.dispatcher),
+                    str(symlink),
+                    str(hardlink),
+                    str(self.root) + "/sdk/../sdk/bin/swift",
+                    str(self.parser) + "\0",
+                )
+            ),
+        )
+        options = mock.Mock()
+        with mock.patch.object(sp.host_runtime.bounded_native, "run_recorded") as run:
+            for environment in invalid:
+                with self.subTest(environment=environment):
+                    with self.assertRaises(sp.host_runtime.HostRuntimeError):
+                        sp.host_runtime.observe(
+                            self.runtime, environment, self.root / "invalid", options
+                        )
+        run.assert_not_called()
+        options.assert_not_called()
+        self.assertFalse((self.root / "invalid").exists())
+
+
 class LegacyWorkspaceCodec(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()

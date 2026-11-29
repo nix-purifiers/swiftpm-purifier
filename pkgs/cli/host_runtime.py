@@ -119,8 +119,53 @@ def discover(host_path, environment):
     return {"commands": commands, "overrides": overrides}
 
 
+def build_probe_parser(runtime, environment):
+    """Resolve an explicit local pair without changing the selected build driver."""
+    dispatcher_key = "SWIFTPM_PURIFIER_BUILD_PROBE_DISPATCHER"
+    parser_key = "SWIFTPM_PURIFIER_BUILD_PROBE_SWIFT"
+    if dispatcher_key not in environment and parser_key not in environment:
+        return None
+
+    dispatcher = environment.get(dispatcher_key, "")
+    parser = environment.get(parser_key, "")
+    for value in (dispatcher, parser):
+        path = Path(value)
+        if (
+            not path.is_absolute()
+            or "\0" in value
+            or value.startswith("//")
+            or str(path) != value
+            or ".." in path.parts
+        ):
+            raise HostRuntimeError(
+                "build probe pair requires two absolute executable paths"
+            )
+    if dispatcher != runtime["commands"]["swift"]:
+        raise HostRuntimeError("build probe dispatcher is not the selected host Swift")
+    try:
+        dispatcher_target = Path(dispatcher).resolve(strict=True)
+        parser_target = Path(parser).resolve(strict=True)
+        if not all(
+            path.is_file() and os.access(path, os.X_OK)
+            for path in (dispatcher_target, parser_target)
+        ):
+            raise HostRuntimeError("build probe pair requires two executable files")
+        if dispatcher_target.samefile(parser_target):
+            raise HostRuntimeError(
+                "build probe parser must differ from the selected dispatcher"
+            )
+    except (OSError, RuntimeError) as error:
+        raise HostRuntimeError(
+            "cannot resolve the configured build probe pair"
+        ) from error
+    return {"path": parser, "resolved": str(parser_target)}
+
+
 def observe(runtime, environment, evidence, options=None):
     """Bound actual native probes; do not compare a release against a table."""
+    build_parser = (
+        build_probe_parser(runtime, environment) if options is not None else None
+    )
     evidence = Path(evidence)
     evidence.mkdir()
     (evidence / "logs").mkdir()
@@ -187,6 +232,8 @@ def observe(runtime, environment, evidence, options=None):
             None,
         ),
     }
+    if build_parser is not None:
+        observed["buildOptionParser"] = build_parser
     if options is not None:
         roles = ["package"] + [
             role for role in ("build", "test", "run") if role in runtime["commands"]
@@ -194,7 +241,12 @@ def observe(runtime, environment, evidence, options=None):
         observed["capabilities"] = {
             role: sorted(
                 options(
-                    (runtime["commands"]["swift"], role),
+                    (
+                        build_parser["path"]
+                        if role == "build" and build_parser is not None
+                        else runtime["commands"]["swift"],
+                        role,
+                    ),
                     "resolve" if role == "package" else None,
                 )
             )
