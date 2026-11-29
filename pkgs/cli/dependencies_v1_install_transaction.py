@@ -31,24 +31,27 @@ from dependencies_v1_transaction import (
 )
 
 
-def snapshot(path):
+def snapshot(path, *, allow_symlinks=False):
     if not os.path.lexists(path):
         return None
     facts = path.lstat()
     if stat.S_ISDIR(facts.st_mode):
-        return {"kind": "directory", "entries": trees.inventory(path)}
+        return {
+            "kind": "directory",
+            "entries": trees.inventory(path, allow_symlinks=allow_symlinks),
+        }
     mode = stat.S_IMODE(facts.st_mode)
     need(mode <= 0o777, "native state special mode")
     return {"kind": "regular", "bytes": encoded(read(path)), "mode": mode}
 
 
-def validate_snapshot(value):
+def validate_snapshot(value, *, allow_symlinks=False):
     if value is None:
         return
     need(isinstance(value, dict), "install role snapshot")
     if value.get("kind") == "directory":
         need(set(value) == {"kind", "entries"}, "install directory fields")
-        trees.validate(value["entries"])
+        trees.validate(value["entries"], allow_symlinks=allow_symlinks)
     else:
         need(
             value.get("kind") == "regular"
@@ -144,8 +147,10 @@ class Installation(Transaction):
                 isinstance(record[label], list) and len(record[label]) == 2,
                 "install role count",
             )
-            for value in record[label]:
-                validate_snapshot(value)
+            for index, value in enumerate(record[label]):
+                validate_snapshot(
+                    value, allow_symlinks=self.role_allows_symlinks(index)
+                )
             need(
                 record[label][0] is None or record[label][0]["kind"] == "directory",
                 "Packages role kind",
@@ -173,10 +178,19 @@ class Installation(Transaction):
     def stage(self, record):
         return self.root / (PREFIX + record["nonce"])
 
+    def role_allows_symlinks(self, index):
+        return False
+
+    def snapshot_role(self, path, index):
+        return snapshot(path, allow_symlinks=self.role_allows_symlinks(index))
+
     def current(self, record):
         self.check()
         self.validate(record)
-        return [snapshot(path) for path in self.role_paths(record)]
+        return [
+            self.snapshot_role(path, index)
+            for index, path in enumerate(self.role_paths(record))
+        ]
 
     def stage_contents(self, record):
         stage = self.stage(record)
@@ -199,7 +213,12 @@ class Installation(Transaction):
                 if not os.path.lexists(path):
                     continue
                 if expected["kind"] == "directory":
-                    trees.verify(path, expected["entries"], partial=True)
+                    trees.verify(
+                        path,
+                        expected["entries"],
+                        partial=True,
+                        allow_symlinks=self.role_allows_symlinks(index),
+                    )
                 else:
                     need(snapshot(path) == expected, "changed install staging file")
         need(
@@ -247,7 +266,13 @@ class Installation(Transaction):
                         continue
                     guard()
                     if expected["kind"] == "directory":
-                        trees.cleanup(path, expected["entries"], guard, callback)
+                        trees.cleanup(
+                            path,
+                            expected["entries"],
+                            guard,
+                            callback,
+                            allow_symlinks=self.role_allows_symlinks(index),
+                        )
                     else:
                         path.unlink()
                         sync(stage)
@@ -278,13 +303,19 @@ class Installation(Transaction):
         self.stage_contents(record)
         for index, target in enumerate(self.role_paths(record)):
             old, new = record["old"][index], record["new"][index]
-            current = snapshot(target)
+            current = self.snapshot_role(target, index)
             backup = self.stage(record) / ("old-" + str(index))
             staged = self.stage(record) / ("new-" + str(index))
             if os.path.lexists(staged):
-                need(snapshot(staged) == new, "incomplete new rollback role")
+                need(
+                    self.snapshot_role(staged, index) == new,
+                    "incomplete new rollback role",
+                )
             if os.path.lexists(backup):
-                need(snapshot(backup) == old, "incomplete old install backup")
+                need(
+                    self.snapshot_role(backup, index) == old,
+                    "incomplete old install backup",
+                )
                 need(
                     current is None or current == new, "foreign install rollback target"
                 )
@@ -363,11 +394,14 @@ class Installation(Transaction):
         for index, target in enumerate(self.role_paths(record)):
             self.rollback_geometry(record)
             old, new = record["old"][index], record["new"][index]
-            current = snapshot(target)
+            current = self.snapshot_role(target, index)
             backup = self.stage(record) / ("old-" + str(index))
             staged = self.stage(record) / ("new-" + str(index))
             if os.path.lexists(backup):
-                need(snapshot(backup) == old, "incomplete old install backup")
+                need(
+                    self.snapshot_role(backup, index) == old,
+                    "incomplete old install backup",
+                )
                 need(
                     current is None or current == new, "foreign install rollback target"
                 )
@@ -427,7 +461,8 @@ class Installation(Transaction):
             "nonce": secrets.token_hex(32),
             "old": expected,
             "new": [
-                None if source is None else snapshot(Path(source)) for source in sources
+                None if source is None else self.snapshot_role(Path(source), index)
+                for index, source in enumerate(sources)
             ],
         }
         record = self.prepare_install_record(record)
@@ -458,7 +493,7 @@ class Installation(Transaction):
                 if record["new"][index]["kind"] == "directory":
                     shutil.copytree(source, target, symlinks=True)
                     need(
-                        snapshot(target) == record["new"][index],
+                        self.snapshot_role(target, index) == record["new"][index],
                         "install staged source changed",
                     )
                     sync_tree(target, record["new"][index]["entries"])
@@ -469,7 +504,7 @@ class Installation(Transaction):
                         record["new"][index]["mode"],
                     )
                 need(
-                    snapshot(target) == record["new"][index],
+                    self.snapshot_role(target, index) == record["new"][index],
                     "install staged source changed",
                 )
             fault(callback, "install-role-staged-" + str(index))

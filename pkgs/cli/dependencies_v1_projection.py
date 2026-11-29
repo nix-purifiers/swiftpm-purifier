@@ -4,6 +4,7 @@
 import os
 from pathlib import Path
 import shutil
+import stat
 
 import dependencies_v1_cache as cache
 import dependencies_v1_layout as layout
@@ -32,18 +33,23 @@ def edited_state(root, pins):
     }
 
 
-def writable_source(source, destination):
+def writable_source(source, destination, *, allow_confined_links=False):
     shutil.copytree(source, destination, symlinks=True)
     cache.require(
         not os.path.lexists(destination / ".git"),
         "manifest probe sources must be VCS-free",
     )
-    cache.source_tree(destination)
-    for directory, names, files in os.walk(destination):
-        Path(directory).chmod(Path(directory).stat().st_mode | 0o700)
+    cache.source_tree(destination, allow_confined_links=allow_confined_links)
+    # These are private staging trees. Don't walk directory symlinks or
+    # follow file symlinks when changing the copied mode.
+    for directory, _, files in os.walk(destination, followlinks=False):
+        directory = Path(directory)
+        directory.chmod(directory.lstat().st_mode | 0o700, follow_symlinks=False)
         for name in files:
-            path = Path(directory) / name
-            path.chmod(path.stat().st_mode | 0o200)
+            path = directory / name
+            facts = path.lstat()
+            if stat.S_ISREG(facts.st_mode):
+                path.chmod(facts.st_mode | 0o200, follow_symlinks=False)
 
 
 def prepare_probe(root, pins, sources, current_name):

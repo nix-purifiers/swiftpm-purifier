@@ -2,6 +2,7 @@
 """Owned probe graph/scope controls; actual compiler evidence is separate."""
 
 import json
+import os
 from pathlib import Path
 import tempfile
 import unittest
@@ -35,6 +36,32 @@ class Projection(unittest.TestCase):
                 "name": name,
                 "sourceLocation": "https://example.invalid/" + name + ".git",
             }
+
+    def test_writable_source_keeps_relative_links_and_does_not_chmod_escape(self):
+        source = self.sources["Alpha"]
+        (source / "Alias").symlink_to("./Sources")
+        (source / "File").symlink_to("Alias/Code.swift")
+        main = source / "Sources/Code.swift"
+        main.chmod(0o444)
+        destination = self.base / "copied"
+        projection.writable_source(source, destination, allow_confined_links=True)
+        self.assertEqual(os.readlink(destination / "Alias"), "./Sources")
+        self.assertEqual(os.readlink(destination / "File"), "Alias/Code.swift")
+        self.assertEqual((destination / "File").read_bytes(), main.read_bytes())
+        self.assertEqual(main.stat().st_mode & 0o777, 0o444)
+        self.assertEqual(
+            (destination / "Sources/Code.swift").stat().st_mode & 0o777, 0o644
+        )
+        sentinel = self.base / "sentinel"
+        sentinel.write_bytes(b"retain me")
+        sentinel.chmod(0o444)
+        (source / "Escape").symlink_to("../sentinel")
+        with self.assertRaisesRegex(cache.Reject, "escapes checkout"):
+            projection.writable_source(
+                source, self.base / "rejected", allow_confined_links=True
+            )
+        self.assertEqual(sentinel.read_bytes(), b"retain me")
+        self.assertEqual(sentinel.stat().st_mode & 0o777, 0o444)
 
     def test_complete_locked_graph_and_direct_dependency_subset(self):
         allowed = projection.prepare_probe(self.root, self.pins, self.sources, "Alpha")

@@ -169,7 +169,12 @@ def existing(root, hash_tree, *, native_protocol=protocols.DEPENDENCIES_V3):
     )
     for key, pin in pins.items():
         path = packages / protocols.installation_name(native_protocol, key, pin)
-        cache.source_tree(path)
+        cache.source_tree(
+            path,
+            allow_confined_links=protocols.pin_allows_confined_source_links(
+                native_protocol, pin
+            ),
+        )
         cache.require(not os.path.lexists(path / ".git"), "root9 owned VCS metadata")
         cache.require(hash_tree(path) == pin["hash"], "root9 owned source changed")
     state = native_state(root, native_protocol=native_protocol)
@@ -238,7 +243,13 @@ def prepare_tree(
         target = destination / protocols.installation_name(
             native_protocol, key, lock["pins"][key]
         )
-        writable_source(source, target)
+        writable_source(
+            source,
+            target,
+            allow_confined_links=protocols.pin_allows_confined_source_links(
+                native_protocol, lock["pins"][key]
+            ),
+        )
         cache.require(
             hash_tree(target) == lock["pins"][key]["hash"],
             "root9 staged source NAR mismatch",

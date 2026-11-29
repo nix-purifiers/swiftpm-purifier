@@ -14,7 +14,6 @@ from native_path_family import codec, ownership as owner_module
 import legacy_runtime
 from dependencies_v1_install_transaction import (
     Installation as BaseInstallation,
-    snapshot,
 )
 from dependencies_v1_transaction import (
     Transaction,
@@ -83,10 +82,11 @@ def marker_snapshot(marker, snapshot, *, native_protocol=protocols.DEPENDENCIES_
         },
         "owned marker/snapshot binding",
     )
-    names = {
-        protocols.installation_name(native_protocol, key, pin)
+    pins_by_name = {
+        protocols.installation_name(native_protocol, key, pin): pin
         for key, pin in marker["portable"]["pins"].items()
     }
+    names = set(pins_by_name)
     need(
         {Path(name).parts[0] for name in entries if name != "."}
         == names | {ownership.MARKER},
@@ -97,11 +97,40 @@ def marker_snapshot(marker, snapshot, *, native_protocol=protocols.DEPENDENCIES_
             entries.get(name, {}).get("kind") == "directory",
             "owned snapshot package directory",
         )
-        need(name + "/Package.swift" in entries, "owned snapshot package manifest")
+        need(
+            entries.get(name + "/Package.swift", {}).get("kind") == "regular",
+            "owned snapshot package manifest",
+        )
     need(
         not any(".git" in Path(name).parts for name in entries),
         "owned snapshot VCS metadata",
     )
+    if not any(entry["kind"] == "symlink" for entry in entries.values()):
+        return
+    packages = {}
+    links = {}
+    for name, entry in entries.items():
+        if name == ".":
+            continue
+        package, *parts = Path(name).parts
+        if not parts:
+            continue
+        relative = tuple(parts)
+        packages.setdefault(package, {})[relative] = entry["kind"]
+        if entry["kind"] == "symlink":
+            need(
+                protocols.pin_allows_confined_source_links(
+                    native_protocol, pins_by_name[package]
+                ),
+                "owned snapshot link is outside the remote source profile",
+            )
+            links.setdefault(package, {})[relative] = os.fsdecode(
+                bytes.fromhex(entry["target"])
+            )
+    # Use the complete durable inventory here. During partial cleanup a
+    # removed target may leave an unchanged link temporarily dangling.
+    for package, targets in links.items():
+        cache.validate_source_links(packages[package], targets)
 
 
 def state_snapshot_matches(
@@ -177,6 +206,11 @@ class Installation(BaseInstallation):
             if record["buildIdentity"] is not None
             else self.root / ".build",
         ]
+
+    def role_allows_symlinks(self, index):
+        return index == 0 and protocols.allows_confined_source_links(
+            self.native_protocol, "remoteSourceControl"
+        )
 
     def guard_protocol_layout(self, record):
         if self.native_protocol in (
@@ -271,7 +305,8 @@ class Installation(BaseInstallation):
             isinstance(sources, list) and len(sources) == 2, "typed installation roles"
         )
         self.planned_new = [
-            None if path is None else snapshot(Path(path)) for path in sources
+            None if path is None else self.snapshot_role(Path(path), index)
+            for index, path in enumerate(sources)
         ]
         need(
             self.ownership.existing(self.root, self.hash_tree) == self.owners[0],
@@ -284,7 +319,12 @@ class Installation(BaseInstallation):
                 path = Path(sources[0]) / protocols.installation_name(
                     self.native_protocol, key, pin
                 )
-                cache.source_tree(path)
+                cache.source_tree(
+                    path,
+                    allow_confined_links=protocols.pin_allows_confined_source_links(
+                        self.native_protocol, pin
+                    ),
+                )
                 need(
                     not os.path.lexists(path / ".git"), "new owned staging VCS metadata"
                 )
@@ -294,7 +334,10 @@ class Installation(BaseInstallation):
                 )
         need(
             self.planned_new
-            == [None if path is None else snapshot(Path(path)) for path in sources],
+            == [
+                None if path is None else self.snapshot_role(Path(path), index)
+                for index, path in enumerate(sources)
+            ],
             "new staging changed during NAR verification",
         )
         return super().publish(sources, expected, callback)
